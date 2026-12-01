@@ -446,12 +446,11 @@ fn handle_selecting(
     }
 
     match key.as_ref() {
+        // Down/Up walk the current list only; past the ends jump phrase intervals.
         Key::Named(Named::ArrowDown) => {
             if move_selection_index(state, 1) {
                 Task::none()
             } else {
-                // Past last client page: shrink/move selection interval (not chewing Down,
-                // which only advances page_no and never reaches shorter phrases).
                 jump_selection_point(state, true)
             }
         }
@@ -459,33 +458,24 @@ fn handle_selecting(
             if move_selection_index(state, -1) {
                 Task::none()
             } else {
-                // Past first page: grow selection interval (chewing Up cancels selecting).
                 jump_selection_point(state, false)
             }
         }
-        Key::Named(Named::ArrowLeft) => {
-            if !move_selection_index(state, -1) {
+        // Left/Right move between page lists and expand the multi-page view.
+        Key::Named(Named::ArrowLeft) | Key::Named(Named::PageUp) => {
+            if !turn_page(state, -1) {
                 state.send_key(keyboard::KeyCode::Left);
                 state.reset_selection_view();
                 return state.sync_preedit();
             }
             Task::none()
         }
-        Key::Named(Named::ArrowRight) => {
-            if !move_selection_index(state, 1) {
-                state.send_key(keyboard::KeyCode::Right);
-                state.reset_selection_view();
-                return state.sync_preedit();
+        Key::Named(Named::ArrowRight) | Key::Named(Named::PageDown) => {
+            if !turn_page(state, 1) {
+                jump_selection_point(state, true)
+            } else {
+                Task::none()
             }
-            Task::none()
-        }
-        Key::Named(Named::PageUp) => {
-            turn_page(state, -1);
-            Task::none()
-        }
-        Key::Named(Named::PageDown) => {
-            turn_page(state, 1);
-            Task::none()
         }
         Key::Named(Named::Enter) => state.select_candidate(),
         Key::Named(Named::Escape) => {
@@ -497,34 +487,18 @@ fn handle_selecting(
     }
 }
 
+/// Move highlight within the current page list. Does not change pages.
 fn move_selection_index(state: &mut InputMethodState, delta: isize) -> bool {
     let len = page_len(state) as isize;
     if len == 0 {
         return false;
     }
     let next = state.index as isize + delta;
-    if next < 0 {
-        if state.page == 0 {
-            // Past first page upward — jump_selection_point / cancel.
-            return false;
-        }
-        turn_page(state, -1);
-        state.index = page_len(state).saturating_sub(1);
-        true
-    } else if next >= len {
-        if state.page + 1 < state.total_pages() {
-            turn_page(state, 1);
-            state.index = 0;
-            clamp_index_to_page(state);
-            true
-        } else {
-            // Past last page downward — jump_selection_point.
-            false
-        }
-    } else {
-        state.index = next as usize;
-        true
+    if next < 0 || next >= len {
+        return false;
     }
+    state.index = next as usize;
+    true
 }
 
 /// Move to the next/prev phrase selection interval (e.g. 2-char → 1-char candidates).
@@ -627,10 +601,12 @@ fn clamp_index_to_page(state: &mut InputMethodState) {
     state.index = min(state.index, len.saturating_sub(1));
 }
 
-fn turn_page(state: &mut InputMethodState, delta: isize) {
+/// Move to the prev/next candidate page. Expands the popup to show multiple
+/// page lists side-by-side. Returns false when already at the first/last page.
+fn turn_page(state: &mut InputMethodState, delta: isize) -> bool {
     if delta < 0 {
         if state.page == 0 {
-            return;
+            return false;
         }
         state.page -= 1;
         state.num_visible_pages = MAX_VISIBLE_PAGES;
@@ -644,9 +620,10 @@ fn turn_page(state: &mut InputMethodState, delta: isize) {
             state.visible_page_offset = state.page;
         }
     } else {
-        return;
+        return false;
     }
     clamp_index_to_page(state);
+    true
 }
 
 fn process_ascii_char(state: &mut InputMethodState, key_event: &KeyEvent) -> Option<Task<Message>> {
